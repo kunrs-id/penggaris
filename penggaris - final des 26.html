@@ -1,0 +1,265 @@
+<!DOCTYPE html>
+<html lang="id">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Penggaris</title>
+<style>
+:root{--bg:#f6f4ef;--card:#fff;--tx:#1d1d1b;--mut:#6b6a65;--ac:#0f766e;--bd:#d9d6cc;--rb:rgba(250,204,21,.55);--rs:#3b3200;--st:#fbfaf6}
+@media(prefers-color-scheme:dark){:root{--bg:#161614;--card:#222220;--tx:#eeece6;--mut:#a09e96;--ac:#2dd4bf;--bd:#3a3935;--rb:rgba(250,204,21,.35);--rs:#fde68a;--st:#1b1b19}}
+*{box-sizing:border-box}
+html,body{margin:0;height:100%;overflow:hidden;background:var(--st);color:var(--tx);font:15px/1.45 system-ui,sans-serif}
+canvas{position:fixed;inset:0;width:100vw;height:100vh;height:100dvh;touch-action:none;display:block}
+button,select,input{font:inherit;color:var(--tx);background:var(--card);border:1px solid var(--bd);border-radius:8px;padding:6px 10px}
+button{cursor:pointer}
+button.on{background:var(--ac);color:#fff;border-color:var(--ac)}
+#menu{position:fixed;top:50px;left:8px;width:min(370px,calc(100vw - 16px));max-height:calc(100vh - 62px);max-height:calc(100dvh - 62px);overflow:auto;background:var(--card);border:1px solid var(--bd);border-radius:12px;padding:12px;z-index:5;box-shadow:0 8px 30px rgba(0,0,0,.25)}
+#menu[hidden]{display:none}
+#menu h4{margin:12px 0 6px;font-size:12px;text-transform:uppercase;letter-spacing:.05em;color:var(--mut)}
+#menu h4:first-child{margin-top:0}
+.tb{display:flex;flex-wrap:wrap;gap:6px}
+.row{display:flex;gap:8px;flex-wrap:wrap;align-items:center}
+#res{position:fixed;left:8px;right:8px;bottom:8px;background:var(--card);border:1px solid var(--bd);border-radius:10px;padding:8px 12px;pointer-events:none;opacity:.96;max-width:640px}
+#rm{font-weight:600;color:var(--ac);font-size:17px}
+#rd{color:var(--mut);font-size:13px}
+.bar{height:20px;background:var(--rb);border:1px solid var(--rs);border-radius:3px}
+small,.m{color:var(--mut);font-size:13px}
+</style>
+</head>
+<body>
+<canvas id="cv"></canvas>
+<div id="res"><div id="rm"></div><div id="rd"></div></div>
+
+<div id="menu" hidden>
+<div class="row" style="justify-content:space-between"><b>Menu</b><button id="mx">✕ Tutup</button></div>
+<h4>Alat ukur</h4><div id="tools"></div>
+<h4>Skala</h4>
+<select id="uu"><option value="cm">cm / mm</option><option value="in">inci</option></select>
+<h4>Kalibrasi layar</h4>
+<p class="m" style="margin:0 0 8px">Letakkan kartu ATM/KTP (lebar 8,56 cm) pada batang, lalu geser slider sampai pas.</p>
+<div class="row"><input type="range" id="ppc" min="20" max="80" step="0.05" style="flex:1;min-width:140px"><input type="number" id="ppcn" step="0.01" style="width:84px"></div>
+<div class="row" style="margin:8px 0"><button id="ppcr">Reset (96 dpi)</button><small>piksel per cm</small></div>
+<div style="overflow-x:auto"><div id="bars"></div></div>
+</div>
+
+<script>
+const $=s=>document.querySelector(s),PI=Math.PI;
+let ppc=37.795,unit='cm';
+try{const v=parseFloat(localStorage.getItem('ppc'));if(v>10&&v<200)ppc=v}catch(e){}
+const f=(n,d=2)=>(+n).toLocaleString('id-ID',{maximumFractionDigits:d});
+const U=cm=>unit==='cm'?`${f(cm)} cm`:`${f(cm/2.54,3)} in`;
+
+/* rumus luas */
+const SF={
+'Persegi':v=>({a:v.s*v.s,p:4*v.s,fm:'L = s × s'}),
+'Persegi panjang':v=>({a:v.p*v.l,p:2*(v.p+v.l),fm:'L = p × l'}),
+'Segitiga':v=>({a:v.a*v.t/2,fm:'L = ½ × a × t'}),
+'Jajargenjang':v=>({a:v.a*v.t,fm:'L = a × t'}),
+'Trapesium':v=>({a:(v.a+v.b)*v.t/2,fm:'L = ½ × (a + b) × t'}),
+'Belah ketupat':v=>({a:v.d1*v.d2/2,p:4*Math.hypot(v.d1/2,v.d2/2),fm:'L = ½ × d₁ × d₂'}),
+'Layang-layang':v=>({a:v.d1*v.d2/2,fm:'L = ½ × d₁ × d₂'}),
+'Lingkaran':v=>({a:PI*v.r*v.r,p:2*PI*v.r,fm:'L = π × r²'}),
+'Setengah lingkaran':v=>({a:PI*v.r*v.r/2,p:PI*v.r+2*v.r,fm:'L = ½ × π × r²'}),
+'Juring':v=>({a:v.d/360*PI*v.r*v.r,p:2*v.r+v.d/360*2*PI*v.r,fm:'L = (θ/360) × π × r²'}),
+'Cincin':v=>({a:PI*(v.R*v.R-v.r*v.r),p:2*PI*(v.R+v.r),fm:'L = π × (R² − r²)'}),
+'Elips':v=>({a:PI*v.a*v.b,p:PI*(3*(v.a+v.b)-Math.sqrt((3*v.a+v.b)*(v.a+3*v.b))),fm:'L = π × a × b (keliling: pendekatan Ramanujan)'})
+};
+
+/* alat: k = jenis penggaris */
+const G1='Panjang (penggaris lurus)',G2='Bidang datar (penggaris lurus)',G3='Bidang lengkung (penggaris melingkar)',G4='Sudut (busur derajat)';
+const T=[
+{g:G1,n:'Garis lurus',k:'lin',d:[['L','Panjang','x']]},
+{g:G2,n:'Persegi',k:'lin',d:[['s','Sisi','x']]},
+{g:G2,n:'Persegi panjang',k:'lin',d:[['p','Panjang','x'],['l','Lebar','y']]},
+{g:G2,n:'Segitiga',k:'lin',d:[['a','Alas','x'],['t','Tinggi','y']]},
+{g:G2,n:'Jajargenjang',k:'lin',d:[['a','Alas','x'],['t','Tinggi','y']]},
+{g:G2,n:'Trapesium',k:'lin',d:[['a','Sisi atas','x'],['b','Sisi bawah','x'],['t','Tinggi','y']]},
+{g:G2,n:'Belah ketupat',k:'lin',d:[['d1','Diagonal 1','x'],['d2','Diagonal 2','y']]},
+{g:G2,n:'Layang-layang',k:'lin',d:[['d1','Diagonal 1','x'],['d2','Diagonal 2','y']]},
+{g:G3,n:'Lingkaran',k:'cir'},
+{g:G3,n:'Setengah lingkaran',k:'cir',half:1},
+{g:G3,n:'Cincin',k:'ring'},
+{g:G3,n:'Elips',k:'ell'},
+{g:G3,n:'Juring',k:'sec'},
+{g:G4,n:'Busur 180°',k:'prot',ang:180},
+{g:G4,n:'Busur 360°',k:'prot',ang:360}
+];
+const BW=44,BH=44,COL=['#0f766e','#c2410c','#7c3aed','#be185d'];
+const cv=$('#cv'),cx=cv.getContext('2d');
+let ti=0,M=[],sel=null,ready=false;
+
+/* menu */
+let lastG='',box=null;
+T.forEach((t,i)=>{if(t.g!==lastG){lastG=t.g;const h=document.createElement('h4');h.textContent=t.g;$('#tools').append(h);box=document.createElement('div');box.className='tb';$('#tools').append(box)}
+ const b=document.createElement('button');b.textContent=t.n;b.dataset.i=i;if(i===0)b.className='on';box.append(b)});
+$('#tools').onclick=e=>{const i=e.target.dataset.i;if(i===undefined)return;ti=+i;
+ document.querySelectorAll('#tools button').forEach(b=>b.classList.toggle('on',b.dataset.i===i));
+ $('#menu').hidden=true;init();draw()};
+$('#mx').onclick=()=>$('#menu').hidden=true;
+$('#uu').onchange=e=>{unit=e.target.value;draw()};
+
+function cen(){const w=cv.clientWidth,h=cv.clientHeight;return{x:w*.42,y:T[ti].half?h*.6:h*.48}}
+function geo(){const w=cv.clientWidth,h=cv.clientHeight;return T[ti].ang===180?{cx:w/2,cy:h-120,R:Math.max(60,Math.min(w*.46,h-190))}:{cx:w/2,cy:h/2-30,R:Math.max(60,Math.min(w,h-130)*.42)}}
+function init(){
+ const w=cv.clientWidth,h=cv.clientHeight,t=T[ti];M=[];
+ if(t.k==='lin'){let nx=0,ny=0;
+  t.d.forEach((d,i)=>{const X=d[2]==='x',k=X?nx++:ny++,base=X?BW:BH,lim=(X?w:h)-24;
+   let a=base+ppc*(1.5+k*.7),b=a+ppc*(3.5-k*.5);a=Math.min(a,lim-60);b=Math.min(Math.max(b,a+30),lim);
+   M.push({i,e:0,x:X,k,pos:a,c:COL[i]},{i,e:1,x:X,k,pos:b,c:COL[i]})})}
+ if(t.k==='cir')M=[{t:'r',i:0,pos:ppc*2.5,c:COL[0]}];
+ if(t.k==='ring')M=[{t:'r',i:0,pos:ppc*3,c:COL[0]},{t:'r',i:1,pos:ppc*1.5,c:COL[1]}];
+ if(t.k==='ell')M=[{t:'a',pos:ppc*3,c:COL[0]},{t:'b',pos:ppc*2,c:COL[1]}];
+ if(t.k==='sec')M=[{t:'r',i:0,pos:ppc*3,c:COL[0]},{t:'ang',a:60,c:COL[1]}];
+ if(t.k==='prot')M=[{t:'ang',a:30,c:COL[0]},{t:'ang',a:t.ang===180?120:210,c:COL[1]}];
+}
+function setupCanvas(){const d=devicePixelRatio||1,w=innerWidth,h=innerHeight;cv.width=w*d;cv.height=h*d;cx.setTransform(d,0,0,d,0,0);if(!ready){init();ready=true}draw()}
+addEventListener('resize',setupCanvas);
+
+const P=e=>{const r=cv.getBoundingClientRect();return{x:e.clientX-r.left,y:e.clientY-r.top}};
+function endPt(m){const r=m.a*PI/180;
+ if(T[ti].k==='prot'){const g=geo();return{x:g.cx+g.R*Math.cos(r),y:g.cy-g.R*Math.sin(r)}}
+ const c=cen(),R=M.find(x=>x.t==='r').pos;return{x:c.x+R*Math.cos(r),y:c.y-R*Math.sin(r)}}
+cv.onpointerdown=e=>{const p=P(e);
+ if(p.x<BW&&p.y<BH){$('#menu').hidden=!$('#menu').hidden;return}
+ $('#menu').hidden=true;
+ const c=cen();let best=null,bd=22;
+ M.forEach(m=>{let d;
+  if(m.t==='ang'){const q=endPt(m);d=Math.hypot(q.x-p.x,q.y-p.y)-12}
+  else if(m.t==='r')d=Math.abs(Math.hypot(p.x-c.x,p.y-c.y)-m.pos);
+  else if(m.t==='a')d=Math.abs(p.x-(c.x+m.pos));
+  else if(m.t==='b')d=Math.abs(p.y-(c.y-m.pos));
+  else d=Math.abs((m.x?p.x:p.y)-m.pos);
+  if(d<bd){bd=d;best=m}});
+ if(best){sel=best;cv.setPointerCapture(e.pointerId);cv.onpointermove(e)}};
+cv.onpointermove=e=>{if(!sel)return;const p=P(e),c=cen(),w=cv.clientWidth,h=cv.clientHeight;
+ if(sel.t==='r')sel.pos=Math.max(6,Math.hypot(p.x-c.x,p.y-c.y));
+ else if(sel.t==='a')sel.pos=Math.max(6,p.x-c.x);
+ else if(sel.t==='b')sel.pos=Math.max(6,c.y-p.y);
+ else if(sel.t==='ang'){const prot=T[ti].k==='prot',o=prot?{x:geo().cx,y:geo().cy}:c;let dy=o.y-p.y;if(prot&&T[ti].ang===180)dy=Math.max(0,dy);
+  let a=Math.atan2(dy,p.x-o.x)*180/PI;if(a<0)a+=360;sel.a=Math.round(a*2)/2%360}
+ else sel.pos=Math.max(sel.x?BW:BH,Math.min(sel.x?w:h,sel.x?p.x:p.y));
+ draw()};
+cv.onpointerup=cv.onpointercancel=()=>{sel=null};
+
+function lab(t,x,y,c){cx.font='12px system-ui';const w=cx.measureText(t).width+12;cx.fillStyle=c;cx.fillRect(x-w/2,y-10,w,20);cx.fillStyle='#fff';cx.textAlign='center';cx.textBaseline='middle';cx.fillText(t,x,y)}
+function out(m,d){$('#rm').textContent=m;$('#rd').innerHTML=d||''}
+function areaOut(name,v,extra){const r=SF[name](v);
+ if(r.a<0||isNaN(r.a)){out('Ukuran belum sesuai',extra);return}
+ out(`Luas = ${f(r.a,3)} cm²`,`${extra}${r.p?` · Keliling ${U(r.p)}`:''}<br>= ${f(r.a*100,1)} mm² = ${f(r.a/6.4516,3)} in² = ${f(r.a/1e4,6)} m²<br>${r.fm}`)}
+
+let ink='#000',band='#ccc';
+function corner(){cx.fillStyle=band;cx.fillRect(0,0,BW,BH);cx.strokeStyle=ink;cx.lineWidth=2;cx.beginPath();[15,22,29].forEach(y=>{cx.moveTo(12,y);cx.lineTo(32,y)});cx.stroke();cx.lineWidth=1}
+function tickLen(i){return(unit==='cm'?(i%10?(i%5?.2:.35):.5):(i%16?(i%8?(i%4?(i%2?.16:.24):.32):.42):.55))*ppc}
+const per=()=>unit==='cm'?ppc/10:ppc*2.54/16,maj=()=>unit==='cm'?10:16;
+
+function draw(){
+ if(!ready)return;
+ const w=cv.clientWidth,h=cv.clientHeight,t=T[ti],cs=getComputedStyle(document.documentElement);
+ ink=cs.getPropertyValue('--rs').trim();band=cs.getPropertyValue('--rb').trim();
+ cx.clearRect(0,0,w,h);cx.lineWidth=1;cx.font='11px system-ui';cx.textAlign='center';cx.textBaseline='middle';
+ if(t.k==='lin')drawLin(w,h,t);
+ else if(t.k==='prot')drawProt(w,h,t);
+ else drawRad(w,h,t);
+ corner();
+}
+
+/* penggaris lurus tetap + patokan */
+function drawLin(w,h,t){
+ cx.fillStyle=band;cx.fillRect(BW,0,w-BW,BH);cx.fillRect(0,BH,BW,h-BH);
+ cx.strokeStyle=ink;cx.fillStyle=ink;
+ for(let i=0,x=BW;x<w;i++,x=BW+i*per()){const l=tickLen(i);cx.beginPath();cx.moveTo(x,BH);cx.lineTo(x,BH-l);cx.stroke();if(i%maj()===0&&i>0)cx.fillText(i/maj(),x,BH-l-8)}
+ for(let i=0,y=BH;y<h;i++,y=BH+i*per()){const l=tickLen(i);cx.beginPath();cx.moveTo(BW,y);cx.lineTo(BW-l,y);cx.stroke();if(i%maj()===0&&i>0)cx.fillText(i/maj(),BW-l-10,y)}
+ const vals=[];
+ t.d.forEach((d,i)=>{
+  const a=M.find(m=>m.i===i&&m.e===0),b=M.find(m=>m.i===i&&m.e===1),len=Math.abs(b.pos-a.pos)/ppc;vals.push(len);
+  [a,b].forEach(m=>{cx.strokeStyle=m.c;cx.fillStyle=m.c;cx.lineWidth=1.5;cx.beginPath();
+   if(m.x){cx.moveTo(m.pos,BH);cx.lineTo(m.pos,h);cx.stroke();cx.beginPath();cx.moveTo(m.pos-9,BH);cx.lineTo(m.pos+9,BH);cx.lineTo(m.pos,BH+14);cx.fill();
+    lab(U((m.pos-BW)/ppc),m.pos,BH+26+m.e*22,m.c)}
+   else{cx.moveTo(BW,m.pos);cx.lineTo(w,m.pos);cx.stroke();cx.beginPath();cx.moveTo(BW,m.pos-9);cx.lineTo(BW,m.pos+9);cx.lineTo(BW+14,m.pos);cx.fill();
+    lab(U((m.pos-BH)/ppc),BW+46,m.pos-14,m.c)}});
+  cx.strokeStyle=a.c;cx.lineWidth=1.5;cx.beginPath();
+  if(a.x){const y0=BH+78+a.k*26;cx.moveTo(a.pos,y0);cx.lineTo(b.pos,y0);cx.stroke();lab(`${d[1]} ${U(len)}`,(a.pos+b.pos)/2,y0,a.c)}
+  else{const x0=BW+110;cx.moveTo(x0,a.pos);cx.lineTo(x0,b.pos);cx.stroke();lab(`${d[1]} ${U(len)}`,x0,(a.pos+b.pos)/2,a.c)}
+ });
+ cx.lineWidth=1;
+ const dims=t.d.map((d,i)=>`${d[1]} ${U(vals[i])}`).join(' · ');
+ if(t.n==='Garis lurus'){out('Panjang = '+U(vals[0]),`${f(vals[0]*10,1)} mm · ${f(vals[0]/2.54,3)} inci`);return}
+ const v={};t.d.forEach((d,i)=>v[d[0]]=vals[i]);areaOut(t.n,v,dims);
+}
+
+/* penggaris melingkar / radial tetap dari titik pusat */
+function drawRad(w,h,t){
+ const c=cen(),upx=unit==='cm'?ppc:ppc*2.54;
+ /* cincin pemandu */
+ cx.strokeStyle=ink;cx.globalAlpha=.18;
+ for(let k=1;k*upx<Math.max(w,h);k++){cx.beginPath();if(t.half)cx.arc(c.x,c.y,k*upx,PI,2*PI);else cx.arc(c.x,c.y,k*upx,0,2*PI);cx.stroke()}
+ cx.globalAlpha=1;
+ /* penggaris radial horizontal */
+ cx.fillStyle=band;cx.fillRect(c.x,c.y,w-c.x,40);cx.strokeStyle=ink;cx.fillStyle=ink;
+ for(let i=0,x=c.x;x<w;i++,x=c.x+i*per()){const l=tickLen(i);cx.beginPath();cx.moveTo(x,c.y);cx.lineTo(x,c.y+l);cx.stroke();if(i%maj()===0&&i>0)cx.fillText(i/maj(),x,c.y+l+9)}
+ cx.beginPath();cx.moveTo(c.x-14,c.y);cx.lineTo(c.x+14,c.y);cx.moveTo(c.x,c.y-14);cx.lineTo(c.x,c.y+14);cx.stroke();
+ if(t.k==='ell'){ /* penggaris radial vertikal */
+  cx.fillStyle=band;cx.fillRect(c.x-40,0,40,c.y);cx.strokeStyle=ink;cx.fillStyle=ink;
+  for(let i=0,y=c.y;y>0;i++,y=c.y-i*per()){const l=tickLen(i);cx.beginPath();cx.moveTo(c.x,y);cx.lineTo(c.x-l,y);cx.stroke();if(i%maj()===0&&i>0)cx.fillText(i/maj(),c.x-l-10,y)}}
+ const R=M.filter(m=>m.t==='r');
+ if(t.k==='cir'||t.k==='ring'){
+  R.forEach(m=>{cx.strokeStyle=m.c;cx.fillStyle=m.c;cx.lineWidth=2;cx.beginPath();
+   if(t.half){cx.arc(c.x,c.y,m.pos,PI,2*PI);cx.closePath()}else cx.arc(c.x,c.y,m.pos,0,2*PI);cx.stroke();
+   cx.globalAlpha=.08;cx.fill();cx.globalAlpha=1;
+   cx.beginPath();cx.arc(c.x+m.pos,c.y,8,0,2*PI);cx.fill();lab('r = '+U(m.pos/ppc),c.x+m.pos,c.y+62+m.i*24,m.c)});
+  cx.lineWidth=1;
+  if(t.k==='cir'){const r=R[0].pos/ppc;areaOut(t.n,{r},`Jari-jari ${U(r)} · Diameter ${U(2*r)}`)}
+  else{const Ro=R[0].pos/ppc,ri=R[1].pos/ppc;
+   if(ri>=Ro)out('Jari-jari dalam harus lebih kecil dari jari-jari luar','');
+   else areaOut('Cincin',{R:Ro,r:ri},`R luar ${U(Ro)} · r dalam ${U(ri)}`)}
+ }
+ if(t.k==='ell'){const a=M[0],b=M[1];
+  cx.strokeStyle=COL[0];cx.lineWidth=2;cx.beginPath();cx.ellipse(c.x,c.y,a.pos,b.pos,0,0,2*PI);cx.stroke();cx.lineWidth=1;
+  cx.globalAlpha=.4;cx.setLineDash([5,5]);cx.beginPath();cx.moveTo(c.x+a.pos,0);cx.lineTo(c.x+a.pos,h);cx.moveTo(0,c.y-b.pos);cx.lineTo(w,c.y-b.pos);cx.stroke();cx.setLineDash([]);cx.globalAlpha=1;
+  cx.fillStyle=a.c;cx.beginPath();cx.arc(c.x+a.pos,c.y,8,0,2*PI);cx.fill();lab('a = '+U(a.pos/ppc),c.x+a.pos,c.y+62,a.c);
+  cx.fillStyle=b.c;cx.beginPath();cx.arc(c.x,c.y-b.pos,8,0,2*PI);cx.fill();lab('b = '+U(b.pos/ppc),c.x-84,c.y-b.pos,b.c);
+  areaOut('Elips',{a:a.pos/ppc,b:b.pos/ppc},`Setengah lebar a ${U(a.pos/ppc)} · setengah tinggi b ${U(b.pos/ppc)}`)}
+ if(t.k==='sec'){const r=M[0],an=M[1],R0=Math.min(w,h)*.16;
+  /* skala derajat tetap */
+  cx.strokeStyle=ink;cx.fillStyle=ink;
+  for(let a=0;a<360;a+=5){const rr=a*PI/180,l=a%30?6:12;cx.beginPath();cx.moveTo(c.x+R0*Math.cos(rr),c.y-R0*Math.sin(rr));cx.lineTo(c.x+(R0+l)*Math.cos(rr),c.y-(R0+l)*Math.sin(rr));cx.stroke();
+   if(a%30===0)cx.fillText(a,c.x+(R0+24)*Math.cos(rr),c.y-(R0+24)*Math.sin(rr))}
+  const th=an.a*PI/180;
+  cx.strokeStyle=r.c;cx.fillStyle=r.c;cx.lineWidth=2;cx.beginPath();cx.moveTo(c.x,c.y);cx.arc(c.x,c.y,r.pos,0,-th,true);cx.closePath();cx.stroke();
+  cx.globalAlpha=.12;cx.fill();cx.globalAlpha=1;
+  cx.beginPath();cx.arc(c.x+r.pos,c.y,8,0,2*PI);cx.fill();lab('r = '+U(r.pos/ppc),c.x+r.pos,c.y+62,r.c);
+  const q=endPt(an);cx.fillStyle=an.c;cx.beginPath();cx.arc(q.x,q.y,9,0,2*PI);cx.fill();lab(f(an.a,1)+'°',q.x,q.y+(q.y<c.y?-22:22),an.c);
+  cx.lineWidth=1;
+  areaOut('Juring',{r:r.pos/ppc,d:an.a},`Jari-jari ${U(r.pos/ppc)} · Sudut ${f(an.a,1)}°`)}
+}
+
+/* busur derajat tetap */
+function drawProt(w,h,t){
+ const g=geo(),full=t.ang===360;
+ cx.strokeStyle=ink;cx.fillStyle=band;cx.lineWidth=1.2;cx.beginPath();
+ if(full)cx.arc(g.cx,g.cy,g.R,0,2*PI);else{cx.arc(g.cx,g.cy,g.R,PI,2*PI);cx.lineTo(g.cx+g.R,g.cy+28);cx.lineTo(g.cx-g.R,g.cy+28);cx.closePath()}
+ cx.fill();cx.stroke();cx.fillStyle=ink;
+ for(let a=0;a<=t.ang;a++){const r=a*PI/180,c=Math.cos(r),s=-Math.sin(r),l=a%10?(a%5?8:13):20;
+  cx.beginPath();cx.moveTo(g.cx+g.R*c,g.cy+g.R*s);cx.lineTo(g.cx+(g.R-l)*c,g.cy+(g.R-l)*s);cx.stroke();
+  if(a%10===0&&!(full&&a===360))cx.fillText(a,g.cx+(g.R-34)*c,g.cy+(g.R-34)*s)}
+ cx.beginPath();cx.moveTo(g.cx-g.R,g.cy);cx.lineTo(g.cx+g.R,g.cy);cx.stroke();
+ M.forEach(m=>{const q=endPt(m);cx.strokeStyle=m.c;cx.fillStyle=m.c;cx.lineWidth=2;
+  cx.beginPath();cx.moveTo(g.cx,g.cy);cx.lineTo(q.x,q.y);cx.stroke();cx.beginPath();cx.arc(q.x,q.y,10,0,2*PI);cx.fill();
+  lab(`${f(m.a,1)}°`,q.x,q.y+(q.y<g.cy?-22:22),m.c)});
+ const lo=Math.min(M[0].a,M[1].a),hi=Math.max(M[0].a,M[1].a),d=hi-lo;
+ cx.strokeStyle=COL[0];cx.lineWidth=2;cx.beginPath();cx.arc(g.cx,g.cy,g.R*.3,-hi*PI/180,-lo*PI/180);cx.stroke();cx.lineWidth=1;
+ out(`Sudut = ${f(d,1)}°`,`Lengan 1 ${f(M[0].a,1)}° · Lengan 2 ${f(M[1].a,1)}°`+(full?` · sisi lain ${f(360-d,1)}°`:'')+` · ${f(d*PI/180,4)} rad`);
+}
+
+/* kalibrasi */
+function setPpc(v){ppc=+v;try{localStorage.setItem('ppc',ppc)}catch(e){}
+ $('#ppc').value=ppc;$('#ppcn').value=ppc.toFixed(2);
+ $('#bars').innerHTML=`<p class="m" style="margin:4px 0">8,56 cm (kartu ATM/KTP)</p><div class="bar" style="width:${8.56*ppc}px"></div><p class="m" style="margin:8px 0 4px">10 cm</p><div class="bar" style="width:${10*ppc}px"></div>`;
+ if(ready){init();draw()}}
+$('#ppc').oninput=e=>setPpc(e.target.value);
+$('#ppcn').onchange=e=>{const v=parseFloat(e.target.value);if(v>10&&v<200)setPpc(v)};
+$('#ppcr').onclick=()=>setPpc(96/2.54);
+setPpc(ppc);setupCanvas();
+</script>
+</body>
+</html>
